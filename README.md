@@ -21,7 +21,7 @@ Run the following command from the repository root. Set the paths to your own fi
 
 To compile the runtime as part of the build, supply `-SdkPath` with the directory containing the matching `fh3mod.h` instead of `-RuntimeDll`.
 
-The build produces `outputs/Encore-FH3-Characters-v1.0.0.zip` containing `fh3-mods/EncoreFH3Characters.dll`. Close FH3 and Azimuth, remove any earlier `EncoreStarterAvatars.dll` from `fh3-mods`, and extract the ZIP into the Azimuth directory. Launch through Azimuth and use **Settings → Select Character** in FH3. The first launch prepares the character cache and later launches reuse it.
+The build produces `outputs/Encore-FH3-Characters-v1.0.0.zip` containing `fh3-mods/EncoreFH3Characters.dll`. Launch through Azimuth and use **Settings → Select Character** in FH3. The first launch prepares the character cache and later launches reuse it.
 
 To uninstall, select an original FH3 character, close FH3 and Azimuth, and remove `EncoreFH3Characters.dll` from `fh3-mods`. FH3 Mod Platform refreshes its registrations on the next launch. Look for `Encore FH3 Characters` in `fh3-mods/platform.log` when diagnosing load failures.
 

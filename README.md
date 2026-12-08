@@ -27,6 +27,6 @@ To uninstall, select an original FH3 character, close FH3 and Azimuth, and remov
 
 ## Source and credits
 
-The avatar converter patch is based on [Encore Launcher](https://github.com/Charelene/Encore-Launcher) at `ad4cb0ff9ccba481b2af184c11ed318b8f60e098`. It uses Encore’s existing avatar renderer and driver exporter. The upstream GPL-3.0 license is included in `converter/LICENSE`.
+The avatar converter patch is based on [Encore Launcher](https://github.com/Charelene/Encore-Launcher). It uses Encore’s existing avatar renderer and driver exporter. The upstream GPL-3.0 license is included in `converter/LICENSE`.
 
 The native runtime uses [FH3 Mod Platform](https://github.com/Levilente/FH3_ModPlatform). The mod code and build tooling were developed with OpenAI Codex (GPT-6) assistance. Game models, animations, and textures are generated or gathered locally by the build.

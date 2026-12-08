@@ -1,0 +1,1486 @@
+diff --git a/crates/encore-avatar/src/editor/work.rs b/crates/encore-avatar/src/editor/work.rs
+index 0254934..41296ca 100644
+--- a/crates/encore-avatar/src/editor/work.rs
++++ b/crates/encore-avatar/src/editor/work.rs
+@@ -337,8 +337,24 @@ pub fn portraits(data: &Data, m: &[u8], look: &avatar::Look) -> (Vec<u8>, Vec<u8
+         w: BODY_PICTURE.0,
+         h: BODY_PICTURE.1,
+     };
+-    let head = Shot {
++    let head = head_shot(m, look, body.size, HEAD_PICTURE, HEAD_PICTURE);
++    (shoot(data, &mut cache, &body), shoot(data, &mut cache, &head))
++}
++
++/// Render the editor's head portrait at the requested dimensions.
++pub fn head_portrait(data: &Data, cache: &mut avatar::Cache, m: &[u8], look: &avatar::Look, w: usize, h: usize) -> Vec<u8> {
++    let size = crate::editor::edit::size(m);
++    let female = crate::editor::edit::female(m);
++    shoot(data, cache, &head_shot(m, look, (size.0, size.1, female), w, h))
++}
++
++fn head_shot(m: &[u8], look: &avatar::Look, size: (f32, f32, bool), w: usize, h: usize) -> Shot {
++    Shot {
++        key: 0,
++        m: m.to_vec(),
++        look: look.clone(),
+         pose: None,
++        size,
+         framing: Framing::Head {
+             yaw: 0.0,
+             y0: -0.15,
+@@ -346,11 +362,10 @@ pub fn portraits(data: &Data, m: &[u8], look: &avatar::Look) -> (Vec<u8>, Vec<u8
+             dx: 0.0,
+             dz: 0.0,
+         },
+-        w: HEAD_PICTURE,
+-        h: HEAD_PICTURE,
+-        ..body.clone()
+-    };
+-    (shoot(data, &mut cache, &body), shoot(data, &mut cache, &head))
++        mirror: false,
++        w,
++        h,
++    }
+ }
+ 
+ pub fn key_of(m: &[u8], look: &avatar::Look, salt: u64) -> u64 {
+diff --git a/crates/encore-fh2-driver/src/durango.rs b/crates/encore-fh2-driver/src/durango.rs
+index 615f018..ba23137 100644
+--- a/crates/encore-fh2-driver/src/durango.rs
++++ b/crates/encore-fh2-driver/src/durango.rs
+@@ -48,6 +48,20 @@ fn align(v: usize, a: usize) -> usize {
+     v.div_ceil(a) * a
+ }
+ 
++fn layout_for_mode(fmt: u32, w: usize, h: usize, mips: usize, mode: u32) -> Result<(Vec<Level>, usize), String> {
++    match (mode, mips) {
++        (14, _) => layout(fmt, w, h, mips),
++        // FH3's UI headshots use a single mip with 8x8 microtiles in row order.
++        (13, 1) if w != 0 && h != 0 => {
++            let (w, h) = (elems(fmt, w), elems(fmt, h));
++            let (pitch, height) = (align(w, 8), align(h, 8));
++            let size = pitch * height * elem_bytes(fmt);
++            Ok((vec![Level { offset: 0, size, pitch, height, w, h, macro_tiled: false }], size))
++        }
++        _ => Err(format!("unsupported Durango tile mode {mode} with {mips} mip(s)")),
++    }
++}
++
+ /// The mip layout of a 2D_THIN texture of `fmt`, `w` x `h` pixels with `mips` levels; and its total size.
+ pub fn layout(fmt: u32, w: usize, h: usize, mips: usize) -> Result<(Vec<Level>, usize), String> {
+     if !w.is_power_of_two() || !h.is_power_of_two() {
+@@ -116,11 +130,8 @@ pub fn element_offset(l: &Level, bpe: usize, x: usize, y: usize) -> usize {
+ 
+ /// The tiled image of a linear mip chain (padding left zero, as xg.dll leaves a zeroed buffer).
+ pub fn tile(tex: &Texture, mode: u32) -> Result<Vec<u8>, String> {
+-    if mode != 14 {
+-        return Err(format!("tile mode {mode}: only 2D_THIN (14) is written"));
+-    }
+     let bpe = elem_bytes(tex.fmt);
+-    let (levels, total) = layout(tex.fmt, tex.w, tex.h, tex.mips.len())?;
++    let (levels, total) = layout_for_mode(tex.fmt, tex.w, tex.h, tex.mips.len(), mode)?;
+     let mut out = vec![0u8; total];
+     for (l, src) in levels.iter().zip(&tex.mips) {
+         if src.len() < l.w * l.h * bpe {
+@@ -139,11 +150,8 @@ pub fn tile(tex: &Texture, mode: u32) -> Result<Vec<u8>, String> {
+ 
+ /// The linear mip chain of a tiled image.
+ pub fn detile(data: &[u8], fmt: u32, w: usize, h: usize, mips: usize, mode: u32) -> Result<Texture, String> {
+-    if mode != 14 {
+-        return Err(format!("tile mode {mode}: only 2D_THIN (14) is read"));
+-    }
+     let bpe = elem_bytes(fmt);
+-    let (levels, total) = layout(fmt, w, h, mips)?;
++    let (levels, total) = layout_for_mode(fmt, w, h, mips, mode)?;
+     if data.len() < total {
+         return Err(format!("tiled data {} bytes, layout {total}", data.len()));
+     }
+diff --git a/crates/encore-fh2-driver/src/model.rs b/crates/encore-fh2-driver/src/model.rs
+index 33945cf..a8821a4 100644
+--- a/crates/encore-fh2-driver/src/model.rs
++++ b/crates/encore-fh2-driver/src/model.rs
+@@ -320,14 +320,20 @@ impl EModel {
+                 }
+                 let name = lay.names.get(el.sem as usize).map(|s| s.as_str()).unwrap_or("");
+                 if name == "POSITION" && el.idx == 0 {
+-                    if el.fmt != 6 {
++                    if !matches!(el.fmt, 6 | 13) {
+                         return Err(format!("{}: position format {}", m.name, el.fmt));
+                     }
+                     g.pos_row = rows.clone();
+                     for &r in &rows {
+                         let d = at(r, pos)?;
+-                        let f = |o: usize| f32::from_bits(u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])) as f64;
+-                        g.p.push(V3::new(f(0), f(4), f(8)));
++                        if el.fmt == 13 {
++                            g.p.push(V3(std::array::from_fn(|axis| {
++                                snorm16(d, axis * 2) * f64::from(m.pos_scale[axis]) + f64::from(m.pos_off[axis])
++                            })));
++                        } else {
++                            let f = |o: usize| f32::from_bits(u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])) as f64;
++                            g.p.push(V3::new(f(0), f(4), f(8)));
++                        }
+                     }
+                 }
+                 if name == "TEXCOORD" && el.idx == 0 && matches!(el.fmt, 35 | 34 | 37) {
+@@ -344,14 +350,23 @@ impl EModel {
+                     }
+                 }
+                 if name == "NORMAL" && el.idx == 0 {
+-                    if el.fmt != 10 {
++                    if !matches!(el.fmt, 10 | 37) {
+                         return Err(format!("{}: normal format {}", m.name, el.fmt));
+                     }
+                     g.attr_row = rows.clone();
+-                    for &r in &rows {
++                    for (vertex, &r) in rows.iter().enumerate() {
+                         let d = at(r, pos)?;
+-                        let h = |o: usize| f16(u16::from_le_bytes([d[o], d[o + 1]]));
+-                        g.n.push(V3::new(h(0), h(2), h(4)).norm());
++                        let normal = if el.fmt == 37 {
++                            let position = m.streams.iter().find(|stream| stream[1] == 0)
++                                .and_then(|stream| self.vb.get(&stream[0]))
++                                .ok_or("packed normal has no position stream")?;
++                            let offset = g.pos_row[vertex] * usize::from(position.stride);
++                            V3::new(snorm16(&position.data[offset..], 6), snorm16(d, 0), snorm16(d, 2))
++                        } else {
++                            let h = |o: usize| f16(u16::from_le_bytes([d[o], d[o + 1]]));
++                            V3::new(h(0), h(2), h(4))
++                        };
++                        g.n.push(normal.norm());
+                     }
+                 }
+                 pos += fmt_size(el.fmt);
+@@ -377,6 +392,10 @@ impl EModel {
+     }
+ }
+ 
++fn snorm16(bytes: &[u8], offset: usize) -> f64 {
++    (f64::from(i16::from_le_bytes([bytes[offset], bytes[offset + 1]])) / 32767.0).max(-1.0)
++}
++
+ fn fmt_size(f: i32) -> usize {
+     match f {
+         6 => 12,
+diff --git a/crates/encore-fh2-driver/src/package.rs b/crates/encore-fh2-driver/src/package.rs
+index bd6e499..f80ffe6 100644
+--- a/crates/encore-fh2-driver/src/package.rs
++++ b/crates/encore-fh2-driver/src/package.rs
+@@ -27,8 +27,8 @@ use crate::cars::{CarTable, Progress, build_car_table};
+ use crate::granny::{Gr2, Gr2Patch};
+ use crate::grub::{Blob, Bundle, Meta};
+ use crate::math::{V3, gmax, gmin, inv4, mul4, to_f16};
+-use crate::model::{Buf, EModel, FMesh};
+-use crate::rig::{RigBuild, RigSrc};
++use crate::model::{Buf, EModel, FMesh, closest_on_tri};
++use crate::rig::{RigBuild, RigSrc, SkinWeights, fh3_driver_skin, fit_fh3_body_surface, fit_fh3_skin_seams};
+ use crate::swatch::{self, BC4_UNORM, BC5_UNORM, BC7_SRGB, Txch};
+ use crate::{Games, mtpr, texture, zipr, zipw};
+ 
+@@ -113,6 +113,7 @@ struct TexJob {
+ 
+ /// The package's textures: queued as the materials name them, encoded together.
+ struct TexSet {
++    driver: Option<String>,
+     jobs: Vec<TexJob>,
+     known: HashMap<String, usize>,
+     tmpl: HashMap<&'static str, Txch>,
+@@ -136,6 +137,7 @@ impl TexSet {
+             }
+         }
+         Ok(TexSet {
++            driver: None,
+             jobs: Vec::new(),
+             known: HashMap::new(),
+             tmpl,
+@@ -144,6 +146,13 @@ impl TexSet {
+ 
+     /// One texture (RGBA8, sRGB bytes for an sRGB format) as Textures/<stem>_<guid>.swatchbin; its game path.
+     fn add(&mut self, stem: &str, rgba: Vec<u8>, w: usize, h: usize, fmt: u32, tmpl: &str) -> String {
++        let unique_stem;
++        let stem = if let Some(driver) = &self.driver {
++            unique_stem = format!("{driver}_{stem}");
++            &unique_stem
++        } else {
++            stem
++        };
+         let (g, gs) = guid_of(stem);
+         let member = format!("Textures/{stem}_{gs}.swatchbin");
+         if !self.known.contains_key(&member) {
+@@ -159,7 +168,11 @@ impl TexSet {
+                 tmpl: t,
+             });
+         }
+-        tex_game(&member)
++        if let Some(driver) = &self.driver {
++            format!(r"Game:\Media\drivers\{driver}\{}", member.replace('/', "\\").to_lowercase())
++        } else {
++            tex_game(&member)
++        }
+     }
+ 
+     fn flat(&mut self, stem: &str, px: [u8; 4], fmt: u32, tmpl: &str) -> String {
+@@ -237,6 +250,7 @@ fn mat_for(p: &APart) -> PartMat {
+     }
+ }
+ 
++#[derive(Clone)]
+ struct BuiltMats {
+     blobs: Vec<Blob>,
+     /// TRef: crc32 of every texture path, lower case.
+@@ -249,7 +263,7 @@ fn id_meta(i: i32) -> Meta {
+     Meta::new("Id  ", (i as u32).to_le_bytes().to_vec())
+ }
+ 
+-fn build_materials(av: &Avatar, tex: &mut TexSet, dflt: &Bundle) -> Result<BuiltMats, String> {
++fn build_materials(av: &Avatar, tex: &mut TexSet, dflt: &Bundle, fh3: bool) -> Result<BuiltMats, String> {
+     let nrml = tex.flat("avatar_flat_nrml", [128, 128, 0, 255], BC5_UNORM, "nrml");
+     let mut out = BuiltMats {
+         blobs: Vec::new(),
+@@ -293,7 +307,13 @@ fn build_materials(av: &Avatar, tex: &mut TexSet, dflt: &Bundle) -> Result<Built
+             ));
+             continue;
+         }
+-        let pm = mat_for(p);
++        let mut pm = mat_for(p);
++        if fh3 && pm.skin {
++            // FH3's skin shader expects a different vertex stream. Use the
++            // same opaque material as the clothing with the skin's diffuse.
++            pm.skin = false;
++            pm.like = "Body";
++        }
+         let tmpl = last_mat(pm.like).ok_or_else(|| format!("default driver has no {} material", pm.like))?;
+         let (w, h) = (p.tex.w, p.tex.h);
+         let mut rgba = p.tex.px.clone();
+@@ -429,8 +449,10 @@ struct MeshOut {
+ }
+ 
+ /// The driver.modelbin of the avatar on one rig.
+-fn build_model(rb: &RigBuild, mats: &BuiltMats, stig: &Bundle) -> Result<Vec<u8>, String> {
+-    let av = rb.av;
++fn build_model(rb: &RigBuild, mats: &BuiltMats, stig: &Bundle, stock: Option<&Avatar>,
++    stock_skin: Option<&[Vec<Option<SkinWeights>>]>,
++) -> Result<Vec<u8>, String> {
++    let av = stock.unwrap_or(rb.av);
+     let mut blobs: Vec<Blob> = Vec::new();
+     // Skel (FH2 layout, 0.0): the rig's own modelbin bones, the mesh bones at our binds, the others where they were
+     let mut orig: Vec<[f64; 16]> = Vec::with_capacity(rb.mskel.len());
+@@ -442,8 +464,10 @@ fn build_model(rb: &RigBuild, mats: &BuiltMats, stig: &Bundle) -> Result<Vec<u8>
+         orig.push(if b.parent >= 0 { mul4(&l, &orig[b.parent as usize]) } else { l });
+     }
+     let mut world = orig.clone();
+-    for m in &rb.mesh {
+-        world[m.skel] = m.bind;
++    if stock.is_none() {
++        for m in &rb.mesh {
++            world[m.skel] = m.bind;
++        }
+     }
+     let mut sk = Vec::new();
+     sk.extend_from_slice(&(rb.mskel.len() as u16).to_le_bytes());
+@@ -534,9 +558,10 @@ fn build_model(rb: &RigBuild, mats: &BuiltMats, stig: &Bundle) -> Result<Vec<u8>
+             }
+             let mut s = [0u8; 16];
+             for c in 0..4 {
+-                let w = if c < nj && tw > 0.0 { ws[c] / tw } else { 0.0 };
++                let fallback = if c < nj && tw > 0.0 { ws[c] / tw } else { 0.0 };
++                let (joint, w) = stock_skin.and_then(|parts| parts[k][v]).map_or((js[c], fallback), |weights| weights[c]);
+                 put_f16(&mut s[4 * c..], w);
+-                put_f16(&mut s[4 * c + 2..], js[c] as f64);
++                put_f16(&mut s[4 * c + 2..], joint as f64);
+             }
+             skin.extend_from_slice(&s);
+         }
+@@ -753,7 +778,7 @@ pub fn build(g: &Games, av: Avatar, source: &str, progress: Progress) -> Result<
+     let dflt = Bundle::parse(&dmodel)?;
+     let stig = Bundle::parse(&zipr::read_member(fh2d.join("stig.zip"), "driver.modelbin")?)?;
+     let mut tex = TexSet::new(g)?;
+-    let mats = build_materials(&av, &mut tex, &dflt)?;
++    let mats = build_materials(&av, &mut tex, &dflt, false)?;
+     let has_fh3 = g.fh3.is_some();
+     let rs = RigBuild::new(&av, RigSrc::of("s", g)?)?;
+     let rf = if has_fh3 { Some(RigBuild::new(&av, RigSrc::of("f", g)?)?) } else { None };
+@@ -763,7 +788,7 @@ pub fn build(g: &Games, av: Avatar, source: &str, progress: Progress) -> Result<
+     let mut files = BTreeMap::new();
+     let mut rig_text = format!("# AvatarDriver.rig: the avatar's skeleton on each rig (avd build, from {source})\n");
+     for rb in std::iter::once(&rs).chain(rf.as_ref()) {
+-        let model = build_model(rb, &mats, &stig)?;
++        let model = build_model(rb, &mats, &stig, None, None)?;
+         let gr2 = rig_gr2(rb)?;
+         let gsf = zipr::read_member(&rb.src.zip, "driver.gsf")?;
+         let mut z: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+@@ -819,6 +844,679 @@ pub fn manifest_json() -> String {
+     "{\n  \"author\": \"local build\",\n  \"database\": \"database.json\",\n  \"dependencies\": [],\n  \"description\": \"An Xbox 360 avatar as the Player Character, on FH3's female and FH2's own in-car animations.\",\n  \"format_version\": 1,\n  \"id\": \"local-avatardriver\",\n  \"media\": \"media\",\n  \"name\": \"Avatar Driver\",\n  \"version\": \"1.0.0\"\n}".to_string()
+ }
+ 
++pub struct Fh3Packages {
++    pub base: Fh3RegionPackages,
++    pub mountain: Option<Fh3RegionPackages>,
++}
++
++pub struct Fh3RegionPackages {
++    pub player: Vec<u8>,
++    pub opponent: Vec<u8>,
++    pub cinematic: Vec<u8>,
++}
++
++fn fh3_archive_members(
++    textures: TexSet, cache: Option<&Path>, name: &str, rig: &RigSrc,
++) -> Result<BTreeMap<String, Vec<u8>>, String> {
++    if let Some(cache) = cache {
++        let mut archive = zipr::Zip::open(cache.join(format!("{name}.zip")))?;
++        return archive.names().into_iter().filter(|member| member != "driver.modelbin")
++            .map(|member| Ok((member.clone(), archive.read(&member)?))).collect();
++    }
++    let mut members = textures.encode(&|_, _, _| {})?;
++    members.extend(fh3_rig_members(rig)?);
++    Ok(members)
++}
++
++fn fh3_rig_members(rig: &RigSrc) -> Result<BTreeMap<String, Vec<u8>>, String> {
++    let mut members = BTreeMap::new();
++    members.insert("driver.gr2".into(), zipr::read_member(&rig.zip, "driver.gr2")?);
++    members.insert("driver.gsf".into(), zipr::read_member(&rig.zip, "driver.gsf")?);
++    Ok(members)
++}
++
++fn fh3_driver_archive(
++    rig: &RigBuild<'_>, donor: &EModel, fitted: &Avatar, skin: &[Vec<Option<SkinWeights>>],
++    materials: &BuiltMats, layout: &Bundle, mut members: BTreeMap<String, Vec<u8>>, variant: Fh3Variant,
++) -> Result<Vec<u8>, String> {
++    let model = build_model(rig, materials, layout, Some(fitted), Some(skin))?;
++    members.insert("driver.modelbin".into(), native_fh3_driver(&model, donor, variant)?);
++    let archive = zipw::zip_bytes(&members)?;
++    zipw::check(&archive)?;
++    Ok(archive)
++}
++
++/// A spatial index of one Encore garment's original texture coordinates.
++struct OutfitProjection<'a> {
++    part: &'a APart,
++    cells: HashMap<[i32; 3], Vec<usize>>,
++}
++
++impl<'a> OutfitProjection<'a> {
++    const CELL: f64 = 0.095;
++
++    fn cell(position: V3) -> [i32; 3] {
++        position.0.map(|axis| (axis / Self::CELL).floor() as i32)
++    }
++
++    fn new(part: &'a APart) -> Self {
++        let mut cells = HashMap::<[i32; 3], Vec<usize>>::new();
++        for (index, triangle) in part.tris.iter().enumerate() {
++            let [a, b, c] = triangle.map(|index| part.p[index]);
++            let min = Self::cell(V3(std::array::from_fn(|axis| a[axis].min(b[axis]).min(c[axis]))));
++            let max = Self::cell(V3(std::array::from_fn(|axis| a[axis].max(b[axis]).max(c[axis]))));
++            for x in min[0]..=max[0] {
++                for y in min[1]..=max[1] {
++                    for z in min[2]..=max[2] {
++                        cells.entry([x, y, z]).or_default().push(index);
++                    }
++                }
++            }
++        }
++        Self { part, cells }
++    }
++
++    fn texcoord(&self, point: V3, normal: V3) -> [f64; 2] {
++        let [x, y, z] = Self::cell(point);
++        let neighborhoods = (x - 1..=x + 1).flat_map(|x| (y - 1..=y + 1)
++            .flat_map(move |y| (z - 1..=z + 1).map(move |z| [x, y, z])));
++        let mut best = f64::INFINITY;
++        let mut uv = [0.0; 2];
++        let part = self.part;
++        let mut compare = |index: usize| {
++            let triangle = part.tris[index];
++            let [a, b, c] = triangle.map(|v| part.p[v]);
++            let (nearest, blend) = closest_on_tri(point, a, b, c);
++            let delta = nearest - point;
++            let orientation = (part.n[triangle[0]] + part.n[triangle[1]] + part.n[triangle[2]]).norm();
++            let cost = delta.dot(delta) + 0.0016 * (1.0 - orientation.dot(normal).clamp(-1.0, 1.0));
++            if cost < best {
++                best = cost;
++                for axis in 0..2 {
++                    uv[axis] = triangle.iter().zip(blend).map(|(&vertex, fraction)| part.uv[vertex][axis] * fraction).sum();
++                }
++            }
++        };
++        let mut candidates = neighborhoods.flat_map(|key| self.cells.get(&key).into_iter().flatten().copied()).peekable();
++        if candidates.peek().is_none() {
++            (0..part.tris.len()).for_each(&mut compare);
++        } else {
++            candidates.for_each(&mut compare);
++        }
++        uv
++    }
++}
++
++fn native_body_material(name: &str) -> Option<u32> {
++    if ["_Body_", "_Nails_", "_NailsFlip_"].iter().any(|token| name.contains(token)) { return Some(0x2); }
++    if ["_Shirt_", "_ShirtParts_", "_Vest_", "_RolledSleeve_", "_Jumper_", "_Gilet_", "_Scarf_"].iter().any(|token| name.contains(token)) { return Some(0x8); }
++    if ["_Chino_", "_Shorts_", "_Leggings_", "_Jeans_"].iter().any(|token| name.contains(token)) { return Some(0x10); }
++    if ["_Shoes_", "_Laces_", "_Boots_", "_Snowboots_", "_Zips_"].iter().any(|token| name.contains(token)) { return Some(0x20); }
++    None
++}
++
++fn neck_ring(points: &[V3], triangles: &[[usize; 3]]) -> Result<Vec<usize>, String> {
++    let mut names = HashMap::new();
++    let weld: Vec<_> = points.iter().enumerate().map(|(index, point)| {
++        let key = point.0.map(|axis| (axis * 5000.0).round() as i32);
++        *names.entry(key).or_insert(index)
++    }).collect();
++    let mut edges = BTreeMap::<(usize, usize), usize>::new();
++    for triangle in triangles {
++        let [a, b, c] = triangle.map(|v| weld[v]);
++        for (u, v) in [(a, b), (b, c), (c, a)] {
++            if u != v { *edges.entry((u, v)).or_default() += 1; }
++        }
++    }
++    let mut border = vec![Vec::new(); points.len()];
++    for (&(a, b), &count) in &edges {
++        if count == 1 && !edges.contains_key(&(b, a)) {
++            border[a].push(b);
++        }
++    }
++    let mut visited = vec![false; points.len()];
++    let mut neck = Vec::new();
++    let mut lowest = f64::INFINITY;
++    for start in 0..border.len() {
++        if border[start].len() != 1 || visited[start] { continue; }
++        let mut ring = Vec::new();
++        let mut vertex = start;
++        while !visited[vertex] && border[vertex].len() == 1 {
++            visited[vertex] = true;
++            ring.push(vertex);
++            vertex = border[vertex][0];
++        }
++        if vertex != start || ring.len() < 4 { continue; }
++        let y = ring.iter().map(|&v| points[v][1]).sum::<f64>() / ring.len() as f64;
++        if y < lowest {
++            lowest = y;
++            neck = ring;
++        }
++    }
++    if neck.is_empty() { return Err("driver head has no closed neck opening".into()); }
++    Ok(neck)
++}
++
++fn align_neck_ring(points: &[V3], ring: &mut [usize]) -> (f64, Vec<f64>) {
++    let center = ring.iter().fold(V3::ZERO, |sum, &v| sum + points[v]) * (1.0 / ring.len() as f64);
++    // Both openings start on the same side of the character. Keep the actual
++    // border order even where the opening bends back in the horizontal plane.
++    let anchor = ring.iter().enumerate().min_by(|(_, a), (_, b)| {
++        let score = |vertex: usize| {
++            let radius = points[vertex] - center;
++            radius[2].atan2(radius[0]).abs()
++        };
++        score(**a).total_cmp(&score(**b))
++    }).unwrap().0;
++    ring.rotate_left(anchor);
++    let mut area = 0.0;
++    let mut distance = 0.0;
++    let mut progress = Vec::with_capacity(ring.len());
++    for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
++        let (a, b) = (points[a] - center, points[b] - center);
++        area += a[0] * b[2] - a[2] * b[0];
++        distance += (b - a).len();
++        progress.push(distance);
++    }
++    for value in &mut progress { *value /= distance; }
++    (area, progress)
++}
++
++/// Stitch the original avatar head to the stock neck opening. The lower edge
++/// follows the stock neck pose and the upper edge follows the avatar head.
++fn fh3_neck_join(
++    fitted_head: &APart, skin: &OutfitProjection<'_>, donor: &EModel,
++) -> Result<(APart, Vec<Option<SkinWeights>>), String> {
++    let head = donor.meshes.iter().find(|mesh| mesh.material >= 0 && mesh.lod_mask == 2 && mesh.name.contains("_Head_"))
++        .ok_or("stock driver is missing its head")?;
++    let stock = donor.geo(head)?;
++    let stock_triangles: Vec<_> = stock.tris.iter().map(|triangle| triangle.map(|index| index as usize)).collect();
++    let mut outer = neck_ring(&stock.p, &stock_triangles)?;
++    let mut inner = neck_ring(&fitted_head.p, &fitted_head.tris)?;
++    let (outer_area, outer_steps) = align_neck_ring(&stock.p, &mut outer);
++    let (inner_area, inner_steps) = align_neck_ring(&fitted_head.p, &mut inner);
++    if outer_area * inner_area <= 0.0 {
++        return Err("driver neck openings have incompatible winding".into());
++    }
++    let mut part = APart { name: "NeckJoin".into(), mask: 2, ..Default::default() };
++    let mut weights = Vec::new();
++
++    for &index in &outer {
++        part.p.push(stock.p[index]);
++        part.n.push(stock.n[index]);
++        part.uv.push(skin.texcoord(stock.p[index], stock.n[index]));
++        part.j.push([0; 4]);
++        part.w.push([0.0; 4]);
++        let mut influences = [(0, 0.0); 4];
++        let total: f64 = stock.w[index].iter().sum();
++        if total <= 0.0 { return Err("stock neck has an unweighted vertex".into()); }
++        for (slot, (&joint, &weight)) in influences.iter_mut().zip(stock.j[index].iter().zip(&stock.w[index])) {
++            *slot = (joint, weight / total);
++        }
++        weights.push(Some(influences));
++    }
++    for &index in &inner {
++        part.p.push(fitted_head.p[index]);
++        part.n.push(fitted_head.n[index]);
++        part.uv.push(skin.texcoord(fitted_head.p[index], fitted_head.n[index]));
++        part.j.push(fitted_head.j[index]);
++        part.w.push(fitted_head.w[index]);
++        weights.push(None);
++    }
++
++    let (mut lower, mut upper) = (0, 0);
++    while lower < outer.len() || upper < inner.len() {
++        let (a, b) = (lower % outer.len(), outer.len() + upper % inner.len());
++        let triangle = if outer_steps.get(lower).copied().unwrap_or(f64::INFINITY)
++            <= inner_steps.get(upper).copied().unwrap_or(f64::INFINITY) {
++            lower += 1;
++            [a, lower % outer.len(), b]
++        } else {
++            upper += 1;
++            [a, outer.len() + upper % inner.len(), b]
++        };
++        part.tris.push(triangle);
++    }
++    Ok((part, weights))
++}
++
++/// Keep the native driver's body topology and skinning. Reuse the avatar's
++/// original face and hair and project its outfit onto the native surfaces.
++fn fh3_native_body(
++    fitted: &Avatar, donor: &EModel, materials: &BuiltMats,
++) -> Result<(Avatar, BuiltMats, Vec<Vec<Option<SkinWeights>>>), String> {
++    let projections: Vec<_> = fitted.parts.iter().map(OutfitProjection::new).collect();
++    let mut output = fitted.clone();
++    output.parts.clear();
++    let mut materials = materials.clone();
++    let original_materials = std::mem::take(&mut materials.of);
++    let mut skin = Vec::new();
++    let face = fitted.parts.iter().position(|part| part.shader == "head").ok_or("Encore avatar has no face material")?;
++    let body_skin = fitted.parts.iter().position(|part| part.mask == 2 && !part.tris.is_empty()).ok_or("Encore avatar has no body material")?;
++
++    for (index, part) in fitted.parts.iter().enumerate() {
++        if head_mask(part.mask) || index == face {
++            output.parts.push(part.clone());
++            materials.of.push(original_materials[index]);
++            skin.push(vec![None; part.p.len()]);
++        }
++    }
++    let accessories = output.parts.len();
++    for mesh in donor.meshes.iter().filter(|mesh| mesh.material >= 0 && mesh.lod_mask == 2) {
++        let Some(region) = native_body_material(&mesh.name) else { continue; };
++        let source = fitted.parts.iter().position(|part| part.mask & region != 0 && !head_mask(part.mask) && !part.tris.is_empty()).unwrap_or(body_skin);
++        let surface = donor.geo(mesh)?;
++        let projection = &projections[source];
++        let count = surface.p.len();
++        if surface.n.len() != count || surface.j.len() != count || surface.w.len() != count {
++            return Err(format!("Missing native geometry or skinning for {}", mesh.name));
++        }
++        let uv = surface.p.iter().zip(&surface.n).map(|(&p, &n)| projection.texcoord(p, n)).collect();
++        let weights = surface.j.iter().zip(&surface.w).map(|(joints, weights)| {
++            let mut influences = [(0, 0.0); 4];
++            let total = weights.iter().sum::<f64>();
++            if !(total > 0.0 && joints.len() <= influences.len()) {
++                return Err(format!("Invalid native skin weights for {}", mesh.name));
++            }
++            for (slot, (&joint, &weight)) in influences.iter_mut().zip(joints.iter().zip(weights)) {
++                *slot = (joint, weight / total);
++            }
++            if influences.iter().any(|&(joint, _)| joint >= donor.bones.len()) {
++                return Err(format!("Native skin weight refers to a missing joint in {}", mesh.name));
++            }
++            Ok(Some(influences))
++        }).collect::<Result<Vec<_>, String>>()?;
++        output.parts.push(APart {
++            name: mesh.name.clone(), mask: region,
++            p: surface.p, n: surface.n, uv,
++            j: vec![[0; 4]; count], w: vec![[0.0; 4]; count],
++            tris: surface.tris.into_iter().map(|vertices| vertices.map(|index| index as usize)).collect(),
++            ..Default::default()
++        });
++        materials.of.push(original_materials[source]);
++        skin.push(weights);
++    }
++    if output.parts.len() == accessories {
++        return Err("FH3 donor has no native body meshes".into());
++    }
++    let (join, weights) = fh3_neck_join(&fitted.parts[face], &projections[body_skin], donor)?;
++    output.parts.push(join);
++    materials.of.push(original_materials[body_skin]);
++    skin.push(weights);
++    Ok((output, materials, skin))
++}
++
++fn fh3_cutscene(
++    archive_path: &Path, actor: &str, avatar: &Avatar, fitted: &Avatar, source: RigSrc,
++    materials: &BuiltMats, layout: &Bundle,
++) -> Result<Vec<u8>, String> {
++    let mut archive = zipr::Zip::open(archive_path)?;
++    let animation_rig = archive.read(&format!("{actor}/{actor}.gr2"))?;
++    let donor_bytes = archive.read(&format!("{actor}/{actor}.modelbin"))?;
++    let donor = EModel::load(&donor_bytes)?;
++    let rig = RigBuild::from_assets(avatar, source, &donor_bytes, &animation_rig)?;
++    // The cinematic animation rig scales its root to compensate for larger
++    // bone translations. Keep the driver's mesh in the original bind space.
++    let (avatar, materials, skin) = fh3_native_body(fitted, &donor, materials)?;
++    let model = build_model(&rig, &materials, layout, Some(&avatar), Some(&skin))?;
++    let archive = zipw::zip_bytes(&BTreeMap::from([
++        ("driver.gr2".into(), animation_rig),
++        ("driver.modelbin".into(), native_fh3_driver(&model, &donor, Fh3Variant::Cinematic)?),
++    ]))?;
++    zipw::check(&archive)?;
++    Ok(archive)
++}
++
++/// FH3 driver models using a native skeleton and surface weights for each role.
++pub fn build_fh3(
++    g: &Games, mut av: Avatar, name: &str, female: bool, cached_appearance: Option<&Path>,
++) -> Result<Fh3Packages, String> {
++    let drivers = g.fh3_drivers().ok_or("FH3 is not installed")?;
++    let default = Bundle::parse(&zipr::read_member(g.fh2_drivers().join("default.zip"), "driver.modelbin")?)?;
++    let mut source = RigSrc::of("f", g)?;
++    let player_donor = if female { "fd1.zip" } else { "md1.zip" };
++    let opponent_donor = if female { "fd1_ai.zip" } else { "md1_ai.zip" };
++    source.zip = drivers.join(player_donor);
++    source.kind = name.to_string();
++    let donor_model = EModel::load(&zipr::read_member(&source.zip, "driver.modelbin")?)?;
++    let layout = Bundle::parse(&zipr::read_member(g.fh2_drivers().join("stig.zip"), "driver.modelbin")?)?;
++    av.merge_split_parts();
++    let rig = RigBuild::new(&av, source.clone())?;
++    let (lo, hi) = stock_head_bounds(&donor_model.bundle)?;
++    let mut fitted = rig.stock_geometry(lo, hi)?;
++    fit_fh3_body_surface(&mut fitted, &donor_model)?;
++    fit_fh3_skin_seams(&av, &mut fitted);
++    let opponent = format!("{name}_ai");
++    let mut textures = TexSet::new(g)?;
++    textures.driver = Some(name.to_string());
++    let materials = build_materials(&av, &mut textures, &default, true)?;
++    let (player_body, player_materials, skin) = fh3_native_body(&fitted, &donor_model, &materials)?;
++    let members = fh3_archive_members(textures, cached_appearance, name, &rig.src)?;
++    let player = fh3_driver_archive(&rig, &donor_model, &player_body, &skin, &player_materials, &layout, members, Fh3Variant::Player)?;
++
++    let cinematic_zip = drivers.parent().ok_or("FH3 driver directory has no parent")?.join("Cinematic_Assets.zip");
++    let cine_name = if female { "Driver00" } else { "Driver07" };
++    let cinematic = fh3_cutscene(&cinematic_zip, cine_name, &av, &fitted, source.clone(), &materials, &layout)?;
++    let mountain_media = g.fh3.as_deref().and_then(Path::parent).and_then(Path::parent)
++        .map(|root| root.join("FH3 Expansions/BlizzardMountain/media"))
++        .filter(|root| root.join("Cinematic_Assets_Mountain.zip").is_file());
++
++    let mut ai_source = source.clone();
++    ai_source.zip = drivers.join(opponent_donor);
++    let ai_rig = RigBuild::new(&av, ai_source)?;
++    let ai_donor = EModel::load(&zipr::read_member(&ai_rig.src.zip, "driver.modelbin")?)?;
++    let skin = vec![fh3_driver_skin(&fitted, &ai_rig, &ai_donor)?.into_iter().flatten().collect()];
++    let mut ai_tex = TexSet::new(g)?;
++    ai_tex.driver = Some(opponent.clone());
++    let mut merged = fitted.clone();
++    let atlas = merge_opponent_parts(&mut merged)?;
++    let diffuse = ai_tex.add("opponent_diff", atlas, 512, 512, BC7_SRGB, "diff");
++    let ai_materials = fh3_opponent_material(&ai_donor.bundle, &diffuse)?;
++    let members = fh3_archive_members(ai_tex, cached_appearance, &opponent, &ai_rig.src)?;
++    let opponent = fh3_driver_archive(&ai_rig, &ai_donor, &merged, &skin, &ai_materials, &layout, members, Fh3Variant::Opponent)?;
++
++    let mountain = if let Some(media) = mountain_media {
++        let drivers = media.join("Drivers_Mountain");
++        let cinematic = fh3_cutscene(&media.join("Cinematic_Assets_Mountain.zip"), cine_name,
++            &av, &fitted, source.clone(), &materials, &layout)?;
++
++        source.zip = drivers.join(player_donor);
++        let rig = RigBuild::new(&av, source.clone())?;
++        let donor = EModel::load(&zipr::read_member(&rig.src.zip, "driver.modelbin")?)?;
++        let (body, player_materials, skin) = fh3_native_body(&fitted, &donor, &materials)?;
++        let player = fh3_driver_archive(&rig, &donor, &body, &skin, &player_materials, &layout,
++            fh3_rig_members(&rig.src)?, Fh3Variant::Player)?;
++
++        source.zip = drivers.join(opponent_donor);
++        let rig = RigBuild::new(&av, source)?;
++        let donor = EModel::load(&zipr::read_member(&rig.src.zip, "driver.modelbin")?)?;
++        let skin = vec![fh3_driver_skin(&fitted, &rig, &donor)?.into_iter().flatten().collect()];
++        let materials = fh3_opponent_material(&donor.bundle, &diffuse)?;
++        let opponent = fh3_driver_archive(&rig, &donor, &merged, &skin, &materials, &layout,
++            fh3_rig_members(&rig.src)?, Fh3Variant::Opponent)?;
++        Some(Fh3RegionPackages { player, opponent, cinematic })
++    } else {
++        None
++    };
++    Ok(Fh3Packages { base: Fh3RegionPackages { player, opponent, cinematic }, mountain })
++}
++
++fn fh3_opponent_material(donor: &Bundle, diffuse: &str) -> Result<BuiltMats, String> {
++    let mat = donor.of("MatI").find(|material| material.name() == "ai").ok_or("stock opponent has no AI material")?;
++    let mut inner = Bundle::parse(&mat.data)?;
++    let parameters = inner.blobs.iter_mut().find(|blob| blob.tag == "MTPR")
++        .ok_or("stock opponent material has no parameters")?;
++    let mut values = mtpr::parse(&parameters.data)?;
++    let mut texture_refs = Vec::new();
++    for parameter in values.iter_mut().filter(|parameter| parameter.typ == 6) {
++        if parameter.path.to_ascii_lowercase().contains("_ai_diff_") {
++            parameter.path = diffuse.to_owned();
++        }
++        texture_refs.push(crc32fast::hash(parameter.path.to_lowercase().as_bytes()));
++    }
++    parameters.data = mtpr::serialize(&values);
++    parameters.size2 = None;
++    let mut meta = mat.meta.clone();
++    meta.retain(|entry| entry.tag != "Id  ");
++    meta.push(id_meta(0));
++    Ok(BuiltMats {
++        blobs: vec![Blob::new("MatI", mat.major, mat.minor, meta, inner.serialize())],
++        refs: texture_refs,
++        of: vec![0],
++    })
++}
++
++fn stock_head_bounds(donor: &Bundle) -> Result<(V3, V3), String> {
++    let bounds = donor.of("Mesh")
++        .find(|mesh| mesh.name().to_ascii_lowercase().ends_with("_head_lod0"))
++        .and_then(|mesh| mesh.get_meta("BBox"))
++        .filter(|bounds| bounds.data.len() == 24)
++        .ok_or("FH3 donor has no head mesh bounds")?;
++    let value = |axis: usize| f32::from_le_bytes(bounds.data[axis * 4..axis * 4 + 4].try_into().unwrap()) as f64;
++    Ok((V3::new(value(0), value(1), value(2)), V3::new(value(3), value(4), value(5))))
++}
++
++/// Bake one small color atlas and one draw call for each race opponent.
++fn merge_opponent_parts(avatar: &mut Avatar) -> Result<Vec<u8>, String> {
++    const SIZE: usize = 512;
++    let parts = std::mem::take(&mut avatar.parts);
++    if parts.is_empty() {
++        return Err("Encore opponent has no geometry".into());
++    }
++    let columns = (parts.len() as f64).sqrt().ceil() as usize;
++    let tile = SIZE / columns;
++    let span = tile - 4;
++    let mut atlas = vec![0; SIZE * SIZE * 4];
++    let mut merged = APart { name: "EncoreOpponent".into(), ..Default::default() };
++    for (index, part) in parts.into_iter().enumerate() {
++        let left = index % columns * tile;
++        let top = index / columns * tile;
++        let (w, h) = (part.tex.w, part.tex.h);
++        for y in 0..tile {
++            for x in 0..tile {
++                let src_x = x.saturating_sub(2).min(span - 1) * w / span;
++                let src_y = y.saturating_sub(2).min(span - 1) * h / span;
++                let src = (src_y * w + src_x) * 4;
++                let dst = ((top + y) * SIZE + left + x) * 4;
++                atlas[dst..dst + 3].copy_from_slice(&part.tex.px[src..src + 3]);
++                atlas[dst + 3] = 100;
++            }
++        }
++        let vertex_start = merged.p.len();
++        merged.p.extend(part.p);
++        merged.n.extend(part.n);
++        merged.j.extend(part.j);
++        merged.w.extend(part.w);
++        merged.tris.extend(part.tris.into_iter().map(|tri| tri.map(|v| v + vertex_start)));
++        merged.uv.extend(part.uv.into_iter().map(|[u, v]| [
++            (left as f64 + 2.5 + u.clamp(0.0, 1.0) * (span - 1) as f64) / SIZE as f64,
++            (top as f64 + 2.5 + v.clamp(0.0, 1.0) * (span - 1) as f64) / SIZE as f64,
++        ]));
++    }
++    avatar.parts.push(merged);
++    Ok(atlas)
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Fh3Variant { Player, Opponent, Cinematic }
++
++/// Write the two FH3 driver draw sets with local indices and skin buffers.
++/// Each skinning dispatch starts at vertex zero in its own attribute buffer.
++fn native_fh3_driver(raw: &[u8], donor: &EModel, variant: Fh3Variant) -> Result<Vec<u8>, String> {
++    let opponent = variant == Fh3Variant::Opponent;
++    let opponent_layout = if opponent {
++        let mesh = donor.meshes.iter().find(|mesh| mesh.material >= 0 && mesh.lod_mask == 2 &&
++            mesh.streams.iter().any(|stream| stream[1] == 1 && stream[2] == 16))
++            .ok_or("stock opponent has no 16-byte vertex stream")?;
++        let layout = donor.bundle.of("VLay").find(|blob| blob.ident() == Some(mesh.vlay as i32))
++            .ok_or("stock opponent has no matching vertex layout")?;
++        let mut layout = layout.clone();
++        layout.meta.retain(|entry| entry.tag != "Id  ");
++        layout.meta.push(id_meta(0));
++        Some(layout)
++    } else {
++        None
++    };
++    let legacy = EModel::load(raw)?;
++    if legacy.bundle.minor != 0 {
++        return Err("expected the generated legacy driver model".into());
++    }
++    let positions = legacy.vb.get(&-1).ok_or("missing legacy positions")?;
++    let attributes = legacy.vb.get(&0).ok_or("missing legacy attributes")?;
++    let skin = legacy.skins.get(&0).ok_or("missing legacy skin weights")?;
++    let indices = legacy.ib.as_ref().ok_or("missing legacy indices")?;
++    if (positions.stride, attributes.stride, skin.stride, indices.stride) != (12, 28, 16, 4) {
++        return Err("unexpected generated driver buffer layout".into());
++    }
++    let points: Vec<[f32; 3]> = positions.data.chunks_exact(12).map(|row| {
++        std::array::from_fn(|axis| f32::from_le_bytes(row[4 * axis..4 * axis + 4].try_into().unwrap()))
++    }).collect();
++    let mut lo = [f32::INFINITY; 3];
++    let mut hi = [f32::NEG_INFINITY; 3];
++    for point in &points {
++        for axis in 0..3 {
++            lo[axis] = lo[axis].min(point[axis]);
++            hi[axis] = hi[axis].max(point[axis]);
++        }
++    }
++    let mut scale = [0.0; 4];
++    let mut center = [0.0; 4];
++    for axis in 0..3 {
++        scale[axis] = ((hi[axis] - lo[axis]) * 0.5).max(0.0001);
++        center[axis] = (hi[axis] + lo[axis]) * 0.5;
++    }
++    let mut packed_positions = Vec::with_capacity(points.len() * 8);
++    let mut opponent_attributes = Vec::new();
++    let half = |row: &[u8], offset| crate::math::f16(u16::from_le_bytes(row[offset..offset + 2].try_into().unwrap()));
++    let snorm = |value: f64| (value.clamp(-1.0, 1.0) * 32767.0).round() as i16;
++    let unorm = |value: f64, maximum: u32| ((value * 0.5 + 0.5).clamp(0.0, 1.0) * f64::from(maximum)).round() as u32;
++    for (point, row) in points.into_iter().zip(attributes.data.chunks_exact(28)) {
++        for axis in 0..3 {
++            let normalized = ((point[axis] - center[axis]) / scale[axis]).clamp(-1.0, 1.0);
++            packed_positions.extend_from_slice(&((normalized * 32767.0).round() as i16).to_le_bytes());
++        }
++        let normal_x = if opponent { snorm(half(row, 0)) } else { 0 };
++        packed_positions.extend_from_slice(&normal_x.to_le_bytes());
++        if opponent {
++            opponent_attributes.extend_from_slice(&snorm(half(row, 2)).to_le_bytes());
++            opponent_attributes.extend_from_slice(&snorm(half(row, 4)).to_le_bytes());
++            opponent_attributes.extend_from_slice(&row[8..12]);
++            opponent_attributes.extend_from_slice(&row[8..12]);
++            let tangent = unorm(half(row, 16), 1023)
++                | (unorm(half(row, 18), 1023) << 10)
++                | (unorm(half(row, 20), 1023) << 20)
++                | (unorm(half(row, 22), 3) << 30);
++            opponent_attributes.extend_from_slice(&tangent.to_le_bytes());
++        }
++    }
++    let ai_attributes = Buf::new(16, 4, 37, opponent_attributes);
++    let attributes = if opponent { &ai_attributes } else { attributes };
++
++    let mut draw_buffers = Vec::new();
++    let mut draw_meshes = Vec::new();
++    let mut packed_indices = Vec::new();
++    let mut parts = BTreeMap::new();
++    for (record, mesh) in legacy.bundle.of("Mesh").zip(&legacy.meshes) {
++        if !matches!(mesh.lod_mask, 1 | 2) || mesh.material < 0 || (variant != Fh3Variant::Player && mesh.lod_mask == 1) {
++            continue;
++        }
++        let part = (mesh.face_start, mesh.index_count);
++        let (id, index_start, first_vertex, vertex_count) = if let Some(&entry) = parts.get(&part) {
++            entry
++        } else {
++            let start = mesh.face_start as usize * 4;
++            let end = start + mesh.index_count as usize * 4;
++            let vertex_indices: Vec<u32> = indices.data.get(start..end)
++                .ok_or("generated draw extends past the index buffer")?.chunks_exact(4)
++                .map(|index| u32::from_le_bytes(index.try_into().unwrap())).collect();
++            let first = *vertex_indices.iter().min().ok_or("empty generated draw")?;
++            let last = *vertex_indices.iter().max().ok_or("empty generated draw")?;
++            let count = last - first + 1;
++            let id = parts.len() as i32;
++            let index_start = (packed_indices.len() / 2) as u32;
++            for index in vertex_indices {
++                let local = u16::try_from(index - first).map_err(|_| "driver part has too many vertices")?;
++                packed_indices.extend_from_slice(&local.to_le_bytes());
++            }
++            for (tag, buffer) in [("VerB", attributes), ("Skin", skin)] {
++                let stride = usize::from(buffer.stride);
++                let data = buffer.data.get(first as usize * stride..(last as usize + 1) * stride)
++                    .ok_or("generated draw extends past its vertex buffer")?;
++                draw_buffers.push(Blob::new(tag, 1, 0, vec![id_meta(id)],
++                    Buf::new(buffer.stride, buffer.elements, buffer.dxgi, data.to_vec()).bytes()));
++            }
++            let entry = (id, index_start, i32::try_from(first).map_err(|_| "driver vertex offset overflow")?, count);
++            parts.insert(part, entry);
++            if count > mesh.num_verts {
++                return Err("driver part vertex count is inconsistent".into());
++            }
++            entry
++        };
++        let mut mesh = mesh.clone();
++        mesh.pad[2] = 0;
++        mesh.face_start = index_start;
++        mesh.num_verts = vertex_count;
++        mesh.streams = vec![[-1, 0, 8, first_vertex * 8], [id, 1, i32::from(attributes.stride), 0]];
++        mesh.skin = id;
++        if opponent {
++            mesh.flags = 0x38;
++        }
++        mesh.v8 = true;
++        mesh.pos_scale = scale;
++        mesh.pos_off = center;
++        draw_meshes.push(Blob::new("Mesh", 1, 8, record.meta.clone(), mesh.bytes()));
++    }
++    let index_buffer = Blob::new("IndB", 1, 0, vec![id_meta(0)],
++        Buf::new(2, 1, 57, packed_indices).bytes());
++    let position_buffer = Blob::new("VerB", 1, 0, vec![id_meta(-1)],
++        Buf::new(8, 1, 13, packed_positions).bytes());
++    let meshes = u16::try_from(draw_meshes.len()).map_err(|e| e.to_string())?;
++    let buffers = u16::try_from(draw_buffers.len() + 2).map_err(|e| e.to_string())?;
++    let mut model = legacy.bundle;
++    model.minor = 1;
++    model.blobs.retain(|blob| !matches!(blob.tag.as_str(), "Mesh" | "IndB" | "VerB" | "Skin"));
++    if opponent {
++        model.blobs.retain(|blob| blob.tag != "VLay" || blob.ident() == Some(0));
++    }
++    for blob in &mut model.blobs {
++        match blob.tag.as_str() {
++            "Skel" => {
++                *blob = donor.bundle.first("Skel").ok_or("stock driver model has no skeleton")?.clone();
++            }
++            "VLay" => {
++                if let Some(layout) = &opponent_layout {
++                    *blob = layout.clone();
++                    continue;
++                }
++                let name_count = u16::from_le_bytes(blob.data[..2].try_into().unwrap());
++                let mut first_element = 2;
++                for _ in 0..name_count {
++                    let length = u32::from_le_bytes(blob.data[first_element..first_element + 4].try_into().unwrap());
++                    first_element += 4 + length as usize;
++                }
++                let element_count = u16::from_le_bytes(blob.data[first_element..first_element + 2].try_into().unwrap());
++                first_element += 2;
++                let format = blob.data.get_mut(first_element + 8..first_element + 12)
++                    .ok_or("generated vertex layout lacks a position element")?;
++                if format != 6u32.to_le_bytes() {
++                    return Err("unexpected generated position element".into());
++                }
++                format.copy_from_slice(&13u32.to_le_bytes());
++                let packed_position = first_element + 20 * usize::from(element_count);
++                blob.data[packed_position..packed_position + 4].copy_from_slice(&49u32.to_le_bytes());
++            }
++            "Modl" => {
++                if blob.data.len() != 14 {
++                    return Err("unexpected generated model descriptor".into());
++                }
++                blob.minor = 2;
++                blob.data[..2].copy_from_slice(&meshes.to_le_bytes());
++                blob.data[2..4].copy_from_slice(&buffers.to_le_bytes());
++                blob.data[9] = 0;
++                let lod_mask = if opponent {
++                    let descriptor = donor.bundle.first("Modl").ok_or("stock opponent has no model descriptor")?;
++                    blob.data[4..6].copy_from_slice(&1u16.to_le_bytes());
++                    blob.data[8..12].copy_from_slice(&descriptor.data[8..12]);
++                    2u16
++                } else if variant == Fh3Variant::Cinematic {
++                    2u16
++                } else {
++                    3u16
++                };
++                blob.data[12..14].copy_from_slice(&lod_mask.to_le_bytes());
++                blob.data.extend_from_slice(&1u16.to_le_bytes());
++                blob.size2 = None;
++            }
++            _ => {}
++        }
++    }
++    let mesh_start = model.blobs.iter().position(|blob| blob.tag == "VLay").ok_or("missing vertex layouts")?;
++    model.blobs.splice(mesh_start..mesh_start, draw_meshes.into_iter().chain([index_buffer]));
++    let model_end = model.blobs.iter().position(|blob| blob.tag == "Modl").ok_or("missing model record")?;
++    model.blobs.splice(model_end..model_end, std::iter::once(position_buffer).chain(draw_buffers));
++    Ok(model.serialize())
++}
++
+ /// database.json: the DriverModels row Extra Options adds (its Id what the Player Character option stores).
+ pub fn database_json(id: i64) -> String {
+     format!(
+@@ -902,7 +1600,7 @@ pub fn texture_sources(g: &Games, av: Avatar) -> Result<Vec<(String, Vec<u8>, us
+     let av = av.for_package(&dmodel)?;
+     let dflt = Bundle::parse(&dmodel)?;
+     let mut tex = TexSet::new(g)?;
+-    build_materials(&av, &mut tex, &dflt)?;
++    build_materials(&av, &mut tex, &dflt, false)?;
+     Ok(tex.jobs.into_iter().map(|j| (j.member, j.rgba, j.w, j.h, j.fmt)).collect())
+ }
+ 
+diff --git a/crates/encore-fh2-driver/src/rig.rs b/crates/encore-fh2-driver/src/rig.rs
+index 5207301..30eae00 100644
+--- a/crates/encore-fh2-driver/src/rig.rs
++++ b/crates/encore-fh2-driver/src/rig.rs
+@@ -9,10 +9,10 @@ use std::fmt::Write as _;
+ use std::path::PathBuf;
+ 
+ use crate::anim::{Skel, skeleton_of};
+-use crate::avatar::Avatar;
++use crate::avatar::{APart, Avatar, head_mask};
+ use crate::granny::Gr2;
+ use crate::math::{IDENT3, M3, M4, V3, col_to_row, gmax, gmin, inv4, mm3, mul4, mv3, point, pos, rot_of, rot_to, tr3};
+-use crate::model::{Bone, EModel};
++use crate::model::{Bone, EModel, closest_on_tri};
+ use crate::{Games, zipr};
+ 
+ pub struct MapRow {
+@@ -21,6 +21,358 @@ pub struct MapRow {
+     pub fh3: String,
+ }
+ 
++/// Conform the visible body to the native bind-space surface while applying
++/// the same displacement to nearby garment layers. Keep the Encore face,
++/// hairstyle, UV layout, joint weights, and clothing construction.
++pub fn fit_fh3_body_surface(avatar: &mut Avatar, driver: &EModel) -> Result<(), String> {
++    const STOCK_MESHES: &[&str] = &["_Body_", "_Shirt_", "_RolledSleeve_", "_Chino_", "_Shoes_", "_Vest_", "_Shorts_", "_Boots_"];
++    const CELL: f64 = 0.05;
++    const RADIUS: f64 = 0.075;
++    let cell = |p: V3| p.0.map(|axis| (axis / CELL).floor() as i32);
++    let mut surface = HashMap::<[i32; 3], Vec<usize>>::new();
++    let mut triangles = Vec::<([V3; 3], V3)>::new();
++    for mesh in driver.meshes.iter().filter(|mesh| mesh.material >= 0 && mesh.lod_mask == 2
++        && STOCK_MESHES.iter().any(|name| mesh.name.contains(name))) {
++        let geometry = driver.geo(mesh)?;
++        for indices in geometry.tris {
++            let points = indices.map(|index| geometry.p[index as usize]);
++            let normal = indices.iter().map(|&index| geometry.n[index as usize])
++                .fold(V3::ZERO, |sum, normal| sum + normal).norm();
++            let low = cell(V3(std::array::from_fn(|axis| points[0][axis].min(points[1][axis]).min(points[2][axis]) - RADIUS)));
++            let high = cell(V3(std::array::from_fn(|axis| points[0][axis].max(points[1][axis]).max(points[2][axis]) + RADIUS)));
++            let index = triangles.len();
++            triangles.push((points, normal));
++            for x in low[0]..=high[0] {
++                for y in low[1]..=high[1] {
++                    for z in low[2]..=high[2] {
++                        surface.entry([x, y, z]).or_default().push(index);
++                    }
++                }
++            }
++        }
++    }
++    if triangles.is_empty() {
++        return Err("stock driver is missing its body surfaces".into());
++    }
++
++    let mut anchors = HashMap::<[i32; 3], Vec<(V3, V3, V3)>>::new();
++    for part in avatar.parts.iter().filter(|part| part.mask == 2) {
++        for (&point, &normal) in part.p.iter().zip(&part.n) {
++            let mut best = RADIUS * RADIUS;
++            let mut displacement = V3::ZERO;
++            for &index in surface.get(&cell(point)).into_iter().flatten() {
++                let ([a, b, c], target_normal) = triangles[index];
++                let alignment = normal.dot(target_normal);
++                if alignment < 0.55 {
++                    continue;
++                }
++                let (closest, _) = closest_on_tri(point, a, b, c);
++                let delta = closest - point;
++                let distance = delta.dot(delta) / alignment;
++                if distance < best {
++                    best = distance;
++                    // Keep the vertex's position along the limb and fit its thickness.
++                    displacement = normal * delta.dot(normal);
++                }
++            }
++            anchors.entry(cell(point)).or_default().push((point, normal, displacement));
++        }
++    }
++    if anchors.is_empty() {
++        return Err("Encore avatar is missing its body surface".into());
++    }
++
++    for part in avatar.parts.iter_mut().filter(|part| !head_mask(part.mask) && part.shader != "head") {
++        for (point, &normal) in part.p.iter_mut().zip(&part.n) {
++            let [x, y, z] = cell(*point);
++            let mut displacement = V3::ZERO;
++            let mut total = 0.0;
++            for x in x - 1..=x + 1 {
++                for y in y - 1..=y + 1 {
++                    for z in z - 1..=z + 1 {
++                        for &(anchor, anchor_normal, offset) in anchors.get(&[x, y, z]).into_iter().flatten() {
++                            let distance = (*point - anchor).len();
++                            let proximity = (1.0 - distance / CELL).max(0.0);
++                            let weight = proximity * proximity * normal.dot(anchor_normal).max(0.0);
++                            displacement = displacement + offset * weight;
++                            total += weight;
++                        }
++                    }
++                }
++            }
++            // Fade out where a garment extends away from the underlying body.
++            *point = *point + displacement * (1.0 / total.max(1.0));
++        }
++    }
++    Ok(())
++}
++
++pub type SkinWeights = [(usize, f64); 4];
++
++fn is_head(part: &APart) -> bool {
++    head_mask(part.mask) || part.shader == "head"
++}
++
++fn face_bounds(avatar: &Avatar) -> (V3, V3) {
++    let points = &avatar.parts.iter().find(|part| part.shader == "head").expect("fitted avatar has a face").p;
++    let min = V3(std::array::from_fn(|axis| points.iter().map(|pos| pos[axis]).fold(f64::INFINITY, f64::min)));
++    let max = V3(std::array::from_fn(|axis| points.iter().map(|pos| pos[axis]).fold(f64::NEG_INFINITY, f64::max)));
++    (min, max)
++}
++
++fn neck_join(part: &APart, vertex: usize, face_base: f64, neck: usize, head: usize) -> f64 {
++    if part.mask != 2 || is_head(part) {
++        return 0.0;
++    }
++    let joint_weight: f64 = part.j[vertex].iter().zip(part.w[vertex]).filter_map(|(&joint, weight)| {
++        (joint == neck || joint == head).then_some(weight)
++    }).sum();
++    let height = ((part.p[vertex][1] - face_base + 0.065) / 0.065).clamp(0.0, 1.0);
++    (joint_weight * 2.0).clamp(0.0, 1.0) * height * height * (3.0 - 2.0 * height)
++}
++
++fn weld_key(point: V3) -> [i32; 3] {
++    point.0.map(|axis| (axis * 5000.0).round() as i32)
++}
++
++/// Keep the neck opening aligned with the fitted face and weld duplicate
++/// vertices along body UV seams without changing texture coordinates.
++pub fn fit_fh3_skin_seams(original: &Avatar, fitted: &mut Avatar) {
++    let (source_min, source_max) = face_bounds(original);
++    let (target_min, target_max) = face_bounds(fitted);
++    let scale = V3(std::array::from_fn(|axis| (target_max[axis] - target_min[axis]) / (source_max[axis] - source_min[axis])));
++    let neck = original.index("Neck") as usize;
++    let head = original.index("Head") as usize;
++
++    for (source, part) in original.parts.iter().zip(&mut fitted.parts) {
++        for (index, point) in part.p.iter_mut().enumerate() {
++            let blend = neck_join(source, index, source_min[1], neck, head);
++            if blend > 0.0 {
++                let target = V3(std::array::from_fn(|axis| target_min[axis] + (source.p[index][axis] - source_min[axis]) * scale[axis]));
++                *point = *point * (1.0 - blend) + target * blend;
++                let normal = V3(std::array::from_fn(|axis| source.n[index][axis] / scale[axis])).norm();
++                part.n[index] = (part.n[index] * (1.0 - blend) + normal * blend).norm();
++            }
++        }
++        let mut seams = HashMap::<[i32; 3], (V3, usize)>::new();
++        for (&bind, &fitted) in source.p.iter().zip(&part.p) {
++            let (sum, count) = seams.entry(weld_key(bind)).or_insert((V3::ZERO, 0));
++            *sum = *sum + fitted;
++            *count += 1;
++        }
++        for (&bind, fitted) in source.p.iter().zip(&mut part.p) {
++            let (sum, count) = seams[&weld_key(bind)];
++            *fitted = sum * (1.0 / count as f64);
++        }
++    }
++}
++
++fn add_weights(total: &mut [f64], weights: SkinWeights, factor: f64) {
++    for (joint, weight) in weights {
++        if weight > 0.0 {
++            total[joint] += weight * factor;
++        }
++    }
++}
++
++fn strongest_weights(total: &[f64]) -> SkinWeights {
++    let mut best = [(0, 0.0); 4];
++    for (joint, &weight) in total.iter().enumerate() {
++        if weight > best[3].1 {
++            let slot = best.partition_point(|entry| entry.1 >= weight);
++            best[slot..].rotate_right(1);
++            best[slot] = (joint, weight);
++        }
++    }
++    let sum = best.iter().map(|entry| entry.1).sum::<f64>();
++    if sum == 0.0 { return [(0, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]; }
++    best.map(|(joint, weight)| (joint, weight / sum))
++}
++
++/// Smooth the donor weights along connected triangles and share one weighting
++/// field across layered skin and garments so they follow the same bending joints.
++fn stabilize_driver_skin(fitted: &Avatar, rig: &RigBuild<'_>, skin: &mut [Vec<Option<SkinWeights>>]) {
++    let original = rig.av;
++    let (face_min, _) = face_bounds(original);
++    let neck = original.index("Neck") as usize;
++    let head = original.index("Head") as usize;
++    let stock_head = rig.mskel.iter().position(|bone| bone.name == "Head");
++    let mut total = vec![0.0; rig.mskel.len()];
++    for ((part, source), weights) in fitted.parts.iter().zip(&original.parts).zip(skin.iter_mut()) {
++        if is_head(part) { continue; }
++        let mut neighbors = vec![Vec::<usize>::new(); part.p.len()];
++        for &[a, b, c] in &part.tris {
++            neighbors[a].extend([b, c]);
++            neighbors[b].extend([a, c]);
++            neighbors[c].extend([a, b]);
++        }
++        let mut seams = HashMap::<[i32; 3], Vec<usize>>::new();
++        for (index, &bind) in source.p.iter().enumerate() {
++            seams.entry(weld_key(bind)).or_default().push(index);
++        }
++        let base: Vec<_> = (0..part.p.len()).map(|index| {
++            std::array::from_fn(|slot| {
++                let weight = part.w[index][slot];
++                let joint = if weight > 0.0 { rig.mesh[rig.skin_to[part.j[index][slot]] as usize].skel } else { 0 };
++                (joint, weight)
++            })
++        }).collect();
++        for (index, weight) in weights.iter_mut().enumerate() {
++            total.fill(0.0);
++            if let Some(native) = *weight {
++                add_weights(&mut total, native, 0.75);
++                add_weights(&mut total, base[index], 0.25);
++            } else {
++                add_weights(&mut total, base[index], 1.0);
++            }
++            *weight = Some(strongest_weights(&total));
++            let adjacent = &mut neighbors[index];
++            adjacent.sort_unstable();
++            adjacent.dedup();
++        }
++        let snapshot = weights.clone();
++        for vertices in seams.values() {
++            total.fill(0.0);
++            for &index in vertices {
++                let point = part.p[index];
++                add_weights(&mut total, snapshot[index].unwrap(), 1.0);
++                for &adjacent in &neighbors[index] {
++                    let distance = (point - part.p[adjacent]).len();
++                    let influence = 0.10 * (1.0 - distance / 0.06).max(0.0);
++                    add_weights(&mut total, snapshot[adjacent].unwrap(), influence);
++                }
++            }
++            let mut merged = strongest_weights(&total);
++            if let Some(joint) = stock_head {
++                let vertex = vertices[0];
++                let join = neck_join(source, vertex, face_min[1], neck, head);
++                if join > 0.0 {
++                    total.fill(0.0);
++                    add_weights(&mut total, merged, 1.0 - join);
++                    total[joint] += join;
++                    merged = strongest_weights(&total);
++                }
++            }
++            for &index in vertices { weights[index] = Some(merged); }
++        }
++    }
++
++    const CELL: f64 = 0.025;
++    let cell = |p: V3| p.0.map(|axis| (axis / CELL).floor() as i32);
++    let mut body = HashMap::<[i32; 3], Vec<(V3, V3, SkinWeights)>>::new();
++    for (part, weights) in fitted.parts.iter().zip(skin.iter()) {
++        if part.mask != 2 || is_head(part) { continue; }
++        for ((&point, &normal), &weight) in part.p.iter().zip(&part.n).zip(weights) {
++            body.entry(cell(point)).or_default().push((point, normal, weight.unwrap()));
++        }
++    }
++    for ((part, source), weights) in fitted.parts.iter().zip(&original.parts).zip(skin.iter_mut()) {
++        if part.mask == 2 || is_head(part) { continue; }
++        let mut seams = HashMap::new();
++        for (index, ((&point, &normal), weight)) in part.p.iter().zip(&part.n).zip(weights).enumerate() {
++            let key = weld_key(source.p[index]);
++            let shared = *seams.entry(key).or_insert_with(|| {
++                let [x, y, z] = cell(point);
++                let mut closest = CELL * CELL;
++                let mut nearby = None;
++                for x in x - 1..=x + 1 {
++                    for y in y - 1..=y + 1 {
++                        for z in z - 1..=z + 1 {
++                            for &(sample, direction, weight) in body.get(&[x, y, z]).into_iter().flatten() {
++                                let delta = sample - point;
++                                let distance = delta.dot(delta);
++                                if distance < closest && direction.dot(normal) > 0.3 {
++                                    closest = distance;
++                                    nearby = Some(weight);
++                                }
++                            }
++                        }
++                    }
++                }
++                let matched = nearby?;
++                let fraction = 1.0 - closest.sqrt() / CELL;
++                total.fill(0.0);
++                add_weights(&mut total, matched, fraction);
++                add_weights(&mut total, weight.unwrap(), 1.0 - fraction);
++                Some(strongest_weights(&total))
++            });
++            *weight = shared.or(*weight);
++        }
++    }
++}
++
++/// Transfer native skinning near the fitted mesh surface, including the
++/// helper joints the game animates for knees, shoulders, and fingers.
++pub fn fh3_driver_skin(avatar: &Avatar, rig: &RigBuild<'_>, driver: &EModel) -> Result<Vec<Vec<Option<SkinWeights>>>, String> {
++    const CELL: f64 = 0.045;
++    const MESHES: &[&str] = &[
++        "_Body_", "_Shirt_", "_RolledSleeve_", "_Chino_", "_Shoes_", "_Vest_", "_Shorts_", "_Boots_",
++        "_Jumper_", "_Leggings_", "_Gilet_", "_Jeans_", "_Snowboots_", "_AI_Top_", "_AI_Leg_", "_AI_Legs_",
++    ];
++    let cell = |p: V3| p.0.map(|axis| (axis / CELL).floor() as i32);
++    let mut samples = HashMap::<[i32; 3], Vec<(V3, V3, SkinWeights)>>::new();
++    for mesh in driver.meshes.iter().filter(|mesh| mesh.material >= 0 && mesh.lod_mask == 2
++        && MESHES.iter().any(|name| mesh.name.contains(name))) {
++        let geometry = driver.geo(mesh)?;
++        for (((point, normal), joints), weights) in geometry.p.into_iter().zip(geometry.n).zip(geometry.j).zip(geometry.w) {
++            let mut influences = [(0, 0.0); 4];
++            for (slot, (joint, weight)) in influences.iter_mut().zip(joints.into_iter().zip(weights)) {
++                *slot = (joint, weight);
++            }
++            samples.entry(cell(point)).or_default().push((point, normal, influences));
++        }
++    }
++    if samples.is_empty() {
++        return Err("stock driver model is missing its body skin weights".into());
++    }
++
++    let mut skin: Vec<_> = avatar.parts.iter().map(|part| {
++        if is_head(part) {
++            return vec![None; part.p.len()];
++        }
++        let mut accumulated = vec![0.0; driver.bones.len()];
++        part.p.iter().zip(&part.n).map(|(&point, &normal)| {
++            let [x, y, z] = cell(point);
++            let mut nearest = [(f64::INFINITY, [(0, 0.0); 4]); 6];
++            for x in x - 1..=x + 1 {
++                for y in y - 1..=y + 1 {
++                    for z in z - 1..=z + 1 {
++                        for &(position, surface_normal, weights) in samples.get(&[x, y, z]).into_iter().flatten() {
++                            let alignment = normal.dot(surface_normal);
++                            if alignment < 0.55 {
++                                continue;
++                            }
++                            let offset = position - point;
++                            let distance = offset.dot(offset) / alignment;
++                            if distance >= nearest[5].0 || distance > CELL * CELL {
++                                continue;
++                            }
++                            let index = nearest.partition_point(|sample| sample.0 <= distance);
++                            nearest[index..].rotate_right(1);
++                            nearest[index] = (distance, weights);
++                        }
++                    }
++                }
++            }
++            if !nearest[0].0.is_finite() {
++                return None;
++            }
++            accumulated.fill(0.0);
++            for (distance, sample) in nearest.into_iter().take_while(|entry| entry.0.is_finite()) {
++                let proximity = 1.0 / (0.000016 + distance);
++                for (joint, weight) in sample {
++                    if let Some(total) = accumulated.get_mut(joint) {
++                        *total += weight * proximity;
++                    }
++                }
++            }
++            Some(strongest_weights(&accumulated))
++        }).collect::<Vec<_>>()
++    }).collect();
++    stabilize_driver_skin(avatar, rig, &mut skin);
++    Ok(skin)
++}
++
+ fn swap_lr_all(s: &str) -> String {
+     s.replace("Left", "\0").replace("Right", "Left").replace('\0', "Right")
+ }
+@@ -387,9 +739,13 @@ pub struct FrameOut {
+ impl<'a> RigBuild<'a> {
+     pub fn new(av: &'a Avatar, src: RigSrc) -> Result<RigBuild<'a>, String> {
+         let mut z = zipr::Zip::open(&src.zip)?;
+-        let g = Gr2::open(&z.read("driver.gr2")?)?;
++        Self::from_assets(av, src, &z.read("driver.modelbin")?, &z.read("driver.gr2")?)
++    }
++
++    pub fn from_assets(av: &'a Avatar, src: RigSrc, model: &[u8], animation_rig: &[u8]) -> Result<RigBuild<'a>, String> {
++        let g = Gr2::open(animation_rig)?;
+         let gr = skeleton_of(&g.root())?;
+-        let em = EModel::load(&z.read("driver.modelbin")?)?;
++        let em = EModel::load(model)?;
+         let rest = gr.world(None, 0.0);
+         let n = av.bones.len();
+         for (i, b) in av.bones.iter().enumerate() {
+@@ -680,6 +1036,93 @@ impl<'a> RigBuild<'a> {
+             .collect()
+     }
+ 
++    /// Bake the Encore geometry into the native driver's bind pose. Animation
++    /// can then use the game's unmodified bone transforms in every render pass.
++    pub fn stock_geometry(&self, head_min: V3, head_max: V3) -> Result<Avatar, String> {
++        let face = self.av.parts.iter().find(|part| part.shader == "head")
++            .ok_or("Encore avatar has no face geometry")?;
++        let head_bounds = |axis| {
++            face.p.iter().map(|point| point[axis]).fold(
++                (f64::INFINITY, f64::NEG_INFINITY),
++                |(lo, hi), value| (lo.min(value), hi.max(value)),
++            )
++        };
++        let [x, y, z] = [head_bounds(0), head_bounds(1), head_bounds(2)];
++        let source_min = V3::new(x.0, y.0, z.0);
++        let head_scale = V3::new(
++            (head_max[0] - head_min[0]) / (x.1 - x.0),
++            (head_max[1] - head_min[1]) / (y.1 - y.0),
++            (head_max[2] - head_min[2]) / (z.1 - z.0),
++        );
++        let head_center = self.av.joint("Head");
++        let stock_neck = pos(&self.rest[self.gr.index("Neck") as usize]);
++        let transforms: Vec<_> = self.mesh.iter().map(|bone| {
++            let segment = self.seg[bone.anchor];
++            let joint = &self.av.bones[segment];
++            let mut direction = V3::ZERO;
++            let mut length_scale = 1.0;
++            if let Some(children) = dir_child().get(&joint.name) {
++                let child = self.gr.index(&children[2]);
++                let parent = self.partner[segment];
++                let source = self.av.joint(&children[0]) - joint.pos;
++                if child >= 0 && parent >= 0 && source.len() > 0.0001 {
++                    let target = pos(&self.rest[child as usize]) - pos(&self.rest[parent as usize]);
++                    direction = source.norm();
++                    length_scale = (target.len() / source.len()).clamp(0.55, 2.8);
++                }
++            }
++            (mul4(&inv4(&bone.bind), &self.rest[bone.gran]), direction, length_scale)
++        }).collect();
++        let mut fitted = self.av.clone();
++        for part in &mut fitted.parts {
++            let head = head_mask(part.mask) || part.shader == "head";
++            for index in 0..part.p.len() {
++                let vertex = part.p[index];
++                let normal = part.n[index];
++                if head {
++                    part.p[index] = V3(std::array::from_fn(|axis| {
++                        head_min[axis] + (vertex[axis] - source_min[axis]) * head_scale[axis]
++                    }));
++                    part.n[index] = V3(std::array::from_fn(|axis| normal[axis] / head_scale[axis])).norm();
++                    continue;
++                }
++                let mut position = V3::ZERO;
++                let mut surface_normal = V3::ZERO;
++                let mut total = 0.0;
++                for (joint, weight) in part.j[index].into_iter().zip(part.w[index]) {
++                    if weight <= 0.0 {
++                        continue;
++                    }
++                    let mesh = self.skin_to[joint] as usize;
++                    let (transform, axis, scale) = &transforms[mesh];
++                    let anchor = self.av.bones[self.mesh[mesh].anchor].pos;
++                    let offset = vertex - anchor;
++                    let stretched = vertex + *axis * offset.dot(*axis) * (*scale - 1.0);
++                    let adjusted = normal + *axis * normal.dot(*axis) * (1.0 / *scale - 1.0);
++                    position = position + point(transform, stretched) * weight;
++                    surface_normal = surface_normal + (point(transform, adjusted) - pos(transform)) * weight;
++                    total += weight;
++                }
++                if total > 0.0 {
++                    part.p[index] = position * (1.0 / total);
++                    part.n[index] = surface_normal.norm();
++                }
++            }
++        }
++        // Fit the bottoms of the shoes to the original model's floor plane.
++        let shoe_bottom = fitted.parts.iter().flat_map(|part| part.p.iter())
++            .map(|point| point[1]).fold(f64::INFINITY, f64::min);
++        if shoe_bottom.is_finite() && stock_neck[1] > shoe_bottom && head_center[1].is_finite() {
++            for part in &mut fitted.parts {
++                for vertex in &mut part.p {
++                    let foot = (1.0 - (vertex[1] - shoe_bottom) / 0.21).clamp(0.0, 1.0);
++                    vertex.0[1] -= shoe_bottom * foot;
++                }
++            }
++        }
++        Ok(fitted)
++    }
++
+     /// `skin`'s vertices of the parts `keep` picks, appended to `out` in part order.
+     pub fn skin_parts(&self, world: &[M4], keep: impl Fn(usize) -> bool, out: &mut Vec<V3>) {
+         let comp: Vec<M4> = self.mesh.iter().map(|m| mul4(&inv4(&m.bind), &world[m.gran])).collect();

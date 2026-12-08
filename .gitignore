@@ -1,0 +1,9 @@
+/outputs/
+/work/encore-source/
+/work/lineup-assets/
+*.dll
+*.dll.tmp
+*.exp
+*.lib
+*.obj
+__pycache__/

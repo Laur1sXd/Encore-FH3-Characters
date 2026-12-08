@@ -28,8 +28,12 @@ if (!(Test-Path -LiteralPath $upstream)) {
 }
 Invoke-BuildCommand git @('-C', $upstream, 'checkout', '--detach', $revision)
 $patch = Join-Path $converter 'encore-fh3.patch'
-& git -C $upstream apply --reverse --check $patch 2>$null
-if ($LASTEXITCODE -ne 0) { Invoke-BuildCommand git @('-C', $upstream, 'apply', $patch) }
+& git -C $upstream diff --quiet --
+if ($LASTEXITCODE -eq 0) {
+    Invoke-BuildCommand git @('-C', $upstream, 'apply', $patch)
+} else {
+    Invoke-BuildCommand git @('-C', $upstream, 'apply', '--reverse', '--check', $patch)
+}
 $examples = Join-Path $upstream 'crates/encore-fh2-driver/examples'
 New-Item -ItemType Directory -Force -Path $examples | Out-Null
 Copy-Item -LiteralPath (Join-Path $converter 'fh3_lineup.rs') -Destination $examples

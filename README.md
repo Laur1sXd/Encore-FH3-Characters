@@ -8,9 +8,14 @@ Starting with **v1.0.1**, you can play as the avatar you created in **Encore Lau
 
 Your personal avatar also has its own tile in **Settings → Select Character**, immediately after the original FH3 characters and before the 100 Encore starters. If you change your clothes, hair, or appearance in Encore, save the changes and restart FH3 to update that same character.
 
+## Encore FH3MP support
+
+The updated **v1.0.1 compatibility build** works with both standalone Azimuth and FH3MP through Encore. Install `fh3-mods/EncoreFH3Characters.dll` in the Azimuth folder selected for FH3 in Encore, then launch FH3 from Encore. Your personal avatar and the 100 Encore starters are available in **Settings → Select Character**. Avatar visuals are local to each installation.
+
 ## Requirements
 
 - Forza Horizon 3 build `1.0.125.0` through Azimuth, with FH3 Mod Platform `1.4.2` (API 17).
+- Encore Launcher `2.1.8` with FH3MP set up (optional for online play).
 - Local FH3 and FH2 `Mount` directories and the unpacked Encore avatar pack that contains `AvatarAssetPack.toc` and `tables/random.json`. The build also picks up Blizzard Mountain character models when the expansion is installed.
 - Windows x64, Git, Rust with the MSVC toolchain, Visual Studio C++ Build Tools, and Python 3.11 or newer.
 - The release DLL or the matching FH3 Mod Platform SDK header `fh3mod.h` if compiling the runtime yourself.

@@ -2,6 +2,12 @@
 
 Adds 100 selectable Encore avatars to Forza Horizon 3. The lineup follows a reproducible example of the first-open Encore Avatar Editor roster. Each avatar has HD portraits, a driving model, and a cutscene model adapted to FH3’s original body and joint weights. Offline events shuffle a mixed pool of original FH3 and Encore Drivatars.
 
+## Use your own Encore avatar
+
+Starting with **v1.0.1**, you can play as the avatar you created in **Encore Launcher → Avatar Editor**. Customize your avatar, choose **Save and Exit**, then start FH3 through Azimuth. Your avatar is selected automatically when your FH3 profile loads.
+
+Your personal avatar also has its own tile in **Settings → Select Character**, immediately after the original FH3 characters and before the 100 Encore starters. If you change your clothes, hair, or appearance in Encore, save the changes and restart FH3 to update that same character.
+
 ## Requirements
 
 - Forza Horizon 3 build `1.0.125.0` through Azimuth, with FH3 Mod Platform `1.4.2` (API 17).

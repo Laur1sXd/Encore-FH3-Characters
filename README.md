@@ -10,7 +10,7 @@ Your personal avatar also has its own tile in **Settings → Select Character**,
 
 ## Encore FH3MP support
 
-The updated **v1.0.1 compatibility build** works with both standalone Azimuth and FH3MP through Encore. Install `fh3-mods/EncoreFH3Characters.dll` in the Azimuth folder selected for FH3 in Encore, then launch FH3 from Encore. Your personal avatar and the 100 Encore starters are available in **Settings → Select Character**. Avatar visuals are local to each installation.
+Also v1.0.1 works with Encore. Install `fh3-mods/EncoreFH3Characters.dll` in the Azimuth folder selected for FH3 in Encore, then launch FH3 from Encore. Your personal avatar and the 100 Encore starters are available in **Settings → Select Character**. Avatar visuals are local to each installation.
 
 ## Requirements
 
